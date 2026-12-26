@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { MAPS, point } from '../src/atlas.ts'
+import { MAPS, point } from '../src/land.ts'
 import {
     NIGHTS,
     RULES,
@@ -14,7 +14,7 @@ import {
     over,
     position,
     stock,
-} from '../src/trails.ts'
+} from '../src/raid.ts'
 import { play, choose, options } from './bot.ts'
 
 test('the same seed and choices replay on every map', () => {
@@ -109,4 +109,27 @@ test('two nights of planning beat automatic bait and refusing every scout', () =
         }
     }
     assert.ok(openings.size >= 3)
+})
+
+test('a rout ends as the last crate escapes', () => {
+    for (const crates of [1, 5, 20]) {
+        const state = { ...begin(MAPS[0]!, 1), crates }
+        const night = forecast(state, { ...emptyPlan(), bait: 0 })
+        const home = night.roads.flatMap((r) => r.trips).filter((t) => t.end <= night.duration)
+        assert.equal(night.next.crates, 0)
+        assert.equal(home.filter((t) => t.fate === 'vault' || t.fate === 'bait').length, crates)
+        assert.equal(
+            night.stolen.reduce((a, b) => a + b, 0),
+            crates - 1,
+        )
+    }
+})
+
+test('a theft changes only the road its carrier teaches', () => {
+    const s = begin(MAPS[1]!, 12)
+    const initial = bands(s)
+    const trails = s.trails.map((m, i) => ({ ...m, extra: i === 0 ? 3 : 0 }))
+    const next = bands({ ...s, trails })
+    assert.equal(next[0]!.total, initial[0]!.total + 3)
+    assert.deepEqual(next.slice(1), initial.slice(1))
 })

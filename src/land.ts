@@ -1,202 +1,93 @@
-/** The land the raiders cross: which ground is slow, and the cheapest way over it to a place. */
-import { MinHeap } from './heap.ts'
-import { fractalNoise2 } from './noise.ts'
-
-/** The side of one square of the grid, in world units. The whole field is about 360 by 520 of them. */
-const CELL = 8
-/** Raiders start and end this far outside the field, in the dark. */
-export const EDGE = 26
-const PAD = EDGE + 14
-/** What a wall adds to a square under it. Going round is nearly always cheaper, so a wall turns a stream aside. */
-const WALL_COST = 30
-
+/** Roads run from a camp through the bait turn and two building sites to the vault.
+ * Points use an atlas of 100 by 100, independent of the window and orientation. */
 export interface Spot {
     x: number
     y: number
 }
-
-export interface Wall extends Spot {
-    angle: number
+export interface Road {
+    readonly name: string
+    readonly path: readonly Spot[]
+    /** Seconds to reach the vault. A longer crossing means more time under fire. */
+    readonly crossing: number
+    /** How many will follow a scout home from the bait turn. */
+    readonly following: number
+}
+function road(name: string, crossing: number, following: number, ...points: [number, number][]): Road {
+    return { name, crossing, following, path: points.map(([x, y]) => ({ x, y })) }
 }
 
-export const WALL_LENGTH = 54
-
-/** How far a point is from a wall, a line with round ends. */
-export function wallDistance(wall: Wall, x: number, y: number): number {
-    const cos = Math.cos(wall.angle)
-    const sin = Math.sin(wall.angle)
-    const along = Math.max(-WALL_LENGTH / 2, Math.min(WALL_LENGTH / 2, (x - wall.x) * cos + (y - wall.y) * sin))
-    return Math.hypot(x - wall.x - along * cos, y - wall.y - along * sin)
+export interface Country {
+    readonly name: string
+    readonly terrain: 'wood' | 'sea' | 'pass' | 'ice'
+    readonly note: string
+    readonly roads: readonly Road[]
+    /** The road with the biggest band on each successive night. */
+    readonly tide: string
+    readonly pressure: number
 }
 
-/** 0 on open ground, 1 in the thickest wood. The picture draws trees from the same number, so a wood can be read. */
-export function woods(seed: number, x: number, y: number): number {
-    const height = fractalNoise2(seed, x / 74 + 40, y / 74 + 40, 2, 0.5)
-    return Math.max(0, Math.min(1, (height - 0.12) * 2.2))
-}
+export const MAPS: readonly Country[] = [
+    {
+        name: 'Lantern Wood',
+        terrain: 'wood',
+        note: 'Three forest paths. Watch for the rush at Pine.',
+        roads: [
+            road('Pine', 6.2, 12, [14, 14], [21, 31], [32, 28], [36, 46], [52, 52]),
+            road('Peak', 5.6, 10, [86, 16], [72, 22], [78, 39], [63, 36], [52, 52]),
+            road('Brook', 6, 11, [28, 87], [42, 80], [61, 83], [55, 68], [52, 52]),
+        ],
+        tide: 'BAACBCABACBCBA',
+        pressure: 0,
+    },
+    {
+        name: 'Saltwind Reach',
+        terrain: 'sea',
+        note: 'The short pier gives guns little time. The tide comes in pairs.',
+        roads: [
+            road('Pier', 4.6, 9, [84, 83], [65, 85], [57, 72], [64, 57], [48, 54]),
+            road('Gull', 6.6, 14, [15, 15], [32, 17], [24, 32], [44, 35], [48, 54]),
+            road('Reef', 5.7, 11, [14, 75], [25, 85], [39, 76], [29, 62], [48, 54]),
+        ],
+        tide: 'CCBBAACCBBCCAA',
+        pressure: 0.25,
+    },
+    {
+        name: 'Ember Pass',
+        terrain: 'pass',
+        note: 'The gorge brings fast raids. Ridge scouts draw the largest crowds.',
+        roads: [
+            road('Ridge', 6.8, 16, [84, 13], [66, 16], [54, 29], [68, 39], [50, 48]),
+            road('Gorge', 4.5, 10, [15, 31], [23, 15], [37, 26], [30, 43], [50, 48]),
+            road('Ash', 5.2, 12, [73, 86], [55, 80], [38, 85], [41, 66], [50, 48]),
+        ],
+        tide: 'CBABCBABCBAABA',
+        pressure: 0.55,
+    },
+    {
+        name: 'Frostmere',
+        terrain: 'ice',
+        note: 'Two swift approaches across the ice. Make each trail count.',
+        roads: [
+            road('Ice', 4.7, 12, [14, 84], [31, 78], [27, 62], [43, 64], [49, 47]),
+            road('Spire', 6.3, 15, [14, 14], [29, 21], [47, 14], [37, 33], [49, 47]),
+            road('Drift', 5, 11, [86, 72], [76, 54], [83, 36], [66, 34], [49, 47]),
+        ],
+        tide: 'ABCACCBAABCACB',
+        pressure: 0.8,
+    },
+]
 
-/** One way down to one goal: in every square, the direction to go. */
-export class Way {
-    readonly #cols: number
-    readonly #rows: number
-    readonly #dirX: Float32Array
-    readonly #dirY: Float32Array
-
-    constructor(cols: number, rows: number, dirX: Float32Array, dirY: Float32Array) {
-        this.#cols = cols
-        this.#rows = rows
-        this.#dirX = dirX
-        this.#dirY = dirY
-    }
-
-    /** Blends the four nearest squares, so a path bends instead of turning in steps. Writes a unit vector to `out`. */
-    at(x: number, y: number, out: Spot): void {
-        const gx = Math.max(0, Math.min(this.#cols - 1.001, (x + PAD) / CELL - 0.5))
-        const gy = Math.max(0, Math.min(this.#rows - 1.001, (y + PAD) / CELL - 0.5))
-        const cx = Math.floor(gx)
-        const cy = Math.floor(gy)
-        const tx = gx - cx
-        const ty = gy - cy
-        let dx = 0
-        let dy = 0
-        for (let corner = 0; corner < 4; corner++) {
-            const right = corner & 1
-            const below = corner >> 1
-            const weight = (right ? tx : 1 - tx) * (below ? ty : 1 - ty)
-            const i = (cy + below) * this.#cols + cx + right
-            dx += (this.#dirX[i] ?? 0) * weight
-            dy += (this.#dirY[i] ?? 0) * weight
-        }
-        const length = Math.hypot(dx, dy) || 1
-        out.x = dx / length
-        out.y = dy / length
-    }
-}
-
-export class Land {
-    readonly #cols: number
-    readonly #rows: number
-    /** What a step costs in each square, before any trail: woods are slow. */
-    readonly #ground: Float32Array
-
-    constructor(seed: number, width: number, height: number) {
-        this.#cols = Math.ceil((width + PAD * 2) / CELL)
-        this.#rows = Math.ceil((height + PAD * 2) / CELL)
-        this.#ground = new Float32Array(this.#cols * this.#rows)
-        for (let i = 0; i < this.#ground.length; i++) {
-            this.#ground[i] = 1 + woods(seed, this.#x(i), this.#y(i)) * 3.5
-        }
-    }
-
-    #x(i: number): number {
-        return ((i % this.#cols) + 0.5) * CELL - PAD
-    }
-
-    #y(i: number): number {
-        return (Math.floor(i / this.#cols) + 0.5) * CELL - PAD
-    }
-
-    #index(x: number, y: number): number {
-        const cx = Math.max(0, Math.min(this.#cols - 1, Math.floor((x + PAD) / CELL)))
-        const cy = Math.max(0, Math.min(this.#rows - 1, Math.floor((y + PAD) / CELL)))
-        return cy * this.#cols + cx
-    }
-
-    /** How worn the ground is by these trails: each one marks the squares it crosses, and a little beside them. */
-    wear(trails: readonly { readonly points: readonly Spot[]; readonly strength: number }[]): Float32Array {
-        const worn = new Float32Array(this.#ground.length)
-        for (const trail of trails) {
-            for (const point of trail.points) {
-                const i = this.#index(point.x, point.y)
-                worn[i] = (worn[i] ?? 0) + trail.strength
-                for (const beside of [i - 1, i + 1, i - this.#cols, i + this.#cols]) {
-                    if (beside >= 0 && beside < worn.length) {
-                        worn[beside] = (worn[beside] ?? 0) + trail.strength * 0.5
-                    }
-                }
-            }
-        }
-        return worn
-    }
-
-    /** The cheapest way from everywhere to `goal`. Worn ground is up to three times as cheap: streams join. */
-    wayTo(goal: Spot, walls: readonly Wall[], worn: Float32Array | null): Way {
-        const count = this.#ground.length
-        const cost = new Float32Array(count)
-        for (let i = 0; i < count; i++) {
-            const w = worn?.[i] ?? 0
-            cost[i] = (this.#ground[i] ?? 1) * (1 - 0.68 * (w / (w + 0.7)))
-            for (const wall of walls) {
-                if (Math.abs(wall.x - this.#x(i)) < 38 && wallDistance(wall, this.#x(i), this.#y(i)) < 9) {
-                    cost[i] = WALL_COST
-                }
-            }
-        }
-        const far = new Float32Array(count).fill(Infinity)
-        const heap = new MinHeap(count * 8)
-        const start = this.#index(goal.x, goal.y)
-        far[start] = 0
-        heap.push(start, 0)
-        while (heap.size > 0) {
-            const lowest = heap.lowest
-            const i = heap.pop()
-            if (lowest <= (far[i] ?? 0) + 1e-3) {
-                this.#spread(i, cost, far, heap)
-            }
-        }
-        return this.#downhill(goal, far)
-    }
-
-    #spread(i: number, cost: Float32Array, far: Float32Array, heap: MinHeap): void {
-        const cx = i % this.#cols
-        const cy = Math.floor(i / this.#cols)
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                const nx = cx + dx
-                const ny = cy + dy
-                if ((dx || dy) && nx >= 0 && ny >= 0 && nx < this.#cols && ny < this.#rows) {
-                    const n = ny * this.#cols + nx
-                    const step = ((cost[i] ?? 1) + (cost[n] ?? 1)) * 0.5 * (dx && dy ? Math.SQRT2 : 1)
-                    const total = (far[i] ?? 0) + step
-                    if (total < (far[n] ?? 0) - 1e-3) {
-                        far[n] = total
-                        heap.push(n, total)
-                    }
-                }
-            }
-        }
-    }
-
-    /** From distances to directions. Every lower neighbor pulls, the steeper the harder. */
-    #downhill(goal: Spot, far: Float32Array): Way {
-        const dirX = new Float32Array(far.length)
-        const dirY = new Float32Array(far.length)
-        for (let i = 0; i < far.length; i++) {
-            const cx = i % this.#cols
-            const cy = Math.floor(i / this.#cols)
-            let pullX = 0
-            let pullY = 0
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    const nx = cx + dx
-                    const ny = cy + dy
-                    if ((dx || dy) && nx >= 0 && ny >= 0 && nx < this.#cols && ny < this.#rows) {
-                        const length = Math.hypot(dx, dy)
-                        const drop = ((far[i] ?? 0) - (far[ny * this.#cols + nx] ?? 0)) / length
-                        const pull = drop > 0 ? drop * drop * drop : 0
-                        pullX += (dx / length) * pull
-                        pullY += (dy / length) * pull
-                    }
-                }
-            }
-            if (pullX === 0 && pullY === 0) {
-                pullX = goal.x - this.#x(i)
-                pullY = goal.y - this.#y(i)
-            }
-            const length = Math.hypot(pullX, pullY) || 1
-            dirX[i] = pullX / length
-            dirY[i] = pullY / length
-        }
-        return new Way(this.#cols, this.#rows, dirX, dirY)
-    }
+/** Interpolate along a road, passing exactly through each site. */
+export function point(road: Road, t: number): Spot {
+    const u = Math.max(0, Math.min(1, t)) * 4
+    const i = Math.min(3, Math.floor(u))
+    const f = u - i
+    const a = road.path[Math.max(0, i - 1)]!
+    const b = road.path[i]!
+    const c = road.path[i + 1]!
+    const d = road.path[Math.min(4, i + 2)]!
+    const axis = (k: 'x' | 'y') =>
+        b[k] +
+        0.5 * f * (c[k] - a[k] + f * (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k] + f * (3 * (b[k] - c[k]) + d[k] - a[k])))
+    return { x: axis('x'), y: axis('y') }
 }

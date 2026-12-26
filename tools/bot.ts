@@ -2,10 +2,10 @@
  * Only the decision of which scout to let go differs. */
 import { pathToFileURL } from 'node:url'
 
-import { MAPS } from '../src/atlas.ts'
+import { MAPS } from '../src/land.ts'
+import { bands, begin, dawn, forecast, over, resolve, RULES } from '../src/raid.ts'
+import type { State, Plan, Pair, Result } from '../src/raid.ts'
 import { createRng } from '../src/rng.ts'
-import { bands, begin, dawn, forecast, over, resolve, RULES } from '../src/trails.ts'
-import type { State, Plan, Pair, Result } from '../src/trails.ts'
 
 const pairs: Pair[] = [
     [null, null],

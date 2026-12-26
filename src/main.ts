@@ -75,9 +75,11 @@ const end = el('section', 'end')
 end.hidden = true
 root.append(canvas, bar, top, foot, end)
 
-const asked = Number(new URLSearchParams(location.search).get('seed') ?? '')
+const seedParam = new URLSearchParams(location.search).get('seed')?.trim()
+const requestedSeed = seedParam ? Number(seedParam) : NaN
+const fixedSeed = !Number.isNaN(requestedSeed)
 // A new land for each game. The seed is all that is random: the same one gives the same raiders.
-let seed = asked || crypto.getRandomValues(new Uint32Array(1)).reduce((_, n) => n % 100_000, 0)
+let seed = fixedSeed ? requestedSeed : crypto.getRandomValues(new Uint32Array(1)).reduce((_, n) => n % 100_000, 0)
 let raid = newRaid()
 const picture = new Picture(canvas, raid)
 let tool: Kind = 'shed'
@@ -102,7 +104,9 @@ function fit(): void {
 }
 
 function restart(): void {
-    seed += asked ? 0 : 1
+    if (!fixedSeed) {
+        seed += 1
+    }
     raid = newRaid()
     tool = 'shed'
     held = null

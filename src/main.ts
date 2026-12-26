@@ -1,520 +1,558 @@
-/**
- * Let One Go, a prototype: by day you place guns, walls and a shed of cheap crates. By night you watch. A raider who
- * gets home with a crate shows the others the way, so whom you let go decides where they all come tomorrow.
- *
- * `?seed=7` plays a given land.
- */
 import { el } from './dom.ts'
-import { wallDistance } from './land.ts'
+import { icon, mark } from './icons.ts'
+import { MAPS, point } from './land.ts'
 import type { Spot } from './land.ts'
-import { Picture, drawPiece } from './picture.ts'
-import { NIGHTS, RULES, Raid, STEP_S } from './raid.ts'
-import type { Happening, Kind, Piece } from './raid.ts'
+import { Picture } from './picture.ts'
+import { begin, bands, build, forecast, NIGHTS, over, RULES, stock, position } from './raid.ts'
+import type { Kind, Night, Plan, State } from './raid.ts'
+import { Sound } from './sound.ts'
 
 import './style.css'
 
-const HOLD_MS = 480
-/** Screen pixels a finger may slip and still be a tap. */
-const SLIP_PX = 9
-/** A dragged piece stays this far above a finger, which would hide it. */
-const LIFT_PX = 44
-const KINDS: readonly Kind[] = ['gun', 'wall', 'shed']
-const NAMES: Readonly<Record<Kind, string>> = { gun: 'Gun', wall: 'Wall', shed: 'Bait' }
+const byId = (id: string) => document.getElementById(id)!
+const button = (id: string) => byId(id) as HTMLButtonElement
+const go = button('go')
+const targets = byId('targets')
+const dialog = document.querySelector('dialog')!
+const picture = new Picture(byId('field') as HTMLCanvasElement, byId('moving') as HTMLCanvasElement)
+const sound = new Sound()
+const query = new URLSearchParams(location.search)
+const seed =
+    Number.isSafeInteger(Number(query.get('seed'))) && query.has('seed')
+        ? Number(query.get('seed'))
+        : crypto.getRandomValues(new Uint32Array(1))[0]! % 100000
+let mapIndex = 0
+let state: State
+let plan: Plan
+let preview: Night
+let last: Night | null = null
+let tool: Kind = 'gun'
+let elapsed: number | null = null
+let paused = false
+let speed = 1
+let previous = 0
+let clock = 0
+let note = ''
+const undo: Plan[] = []
+const sites: HTMLButtonElement[][] = []
+const rows: HTMLButtonElement[] = []
+const camps: HTMLButtonElement[] = []
+const labels: HTMLElement[] = []
+const day = () => elapsed === null && !over(state)
+const won = () => over(state) && state.crates > 0
+const crates = (n: number) => n + ' crate' + (n === 1 ? '' : 's')
+const currentRoad = () => preview.roads.find((r) => r.baitHome)
+const timeControl = () => (byId('speed').textContent = speed + '×')
 
-const root = document.querySelector('#let-one-go')
-if (!(root instanceof HTMLElement)) {
-    throw new TypeError('no #let-one-go')
-}
-
-const app = root
-
-const button = (className: string, text: string, label: string): HTMLButtonElement => {
-    const made = el('button', className, text)
-    made.type = 'button'
-    made.ariaLabel = label
-    return made
-}
-
-const canvas = el('canvas', 'field')
-const top = el('header', 'top')
-const count = el('div', 'count')
-const nightName = el('div', 'night-name')
-const again = button('again', '↻', 'Start over')
-const sun = el('i', 'sun')
-const bar = el('div', 'bar')
-bar.append(sun)
-top.append(count, nightName, again)
-const foot = el('footer', 'foot')
-const forecast = el('div', 'forecast')
-const hint = el('p', 'hint')
-hint.ariaLive = 'polite'
-const tray = el('div', 'tray')
-const go = button('go', 'Night', 'Start the night')
-const tools = new Map<Kind, { readonly box: HTMLButtonElement; readonly left: HTMLElement }>()
-for (const [i, kind] of KINDS.entries()) {
-    const box = button('tool', '', NAMES[kind])
-    const icon = el('canvas', 'icon')
-    icon.width = 96
-    icon.height = 72
-    const pen = icon.getContext('2d')
-    if (pen) {
-        pen.setTransform(kind === 'wall' ? 1.6 : 2.5, 0, 0, kind === 'wall' ? 1.6 : 2.5, 48, 36)
-        drawPiece(pen, kind, kind === 'gun' ? -0.7 : kind === 'wall' ? -0.25 : 0, RULES.gunShells, RULES.baitCrates)
+function newGame(index: number) {
+    if (dialog.open) dialog.close()
+    mapIndex = index
+    state = begin(MAPS[index]!, seed)
+    // Two sentries demonstrate what guns can do before the first tap.
+    plan = {
+        bait: null,
+        posts: [
+            [null, 'gun'],
+            [null, null],
+            [null, 'gun'],
+        ],
     }
-    const left = el('b', 'left')
-    box.append(icon, el('span', '', NAMES[kind]), left, el('kbd', '', String(i + 1)))
-    box.addEventListener('click', () => {
-        pick(kind)
-    })
-    tools.set(kind, { box, left })
-    tray.append(box)
-}
-tray.append(go)
-foot.append(forecast, hint, tray)
-const end = el('section', 'end')
-end.hidden = true
-root.append(canvas, bar, top, foot, end)
-
-const seedParam = new URLSearchParams(location.search).get('seed')?.trim()
-const requestedSeed = seedParam ? Number(seedParam) : NaN
-const fixedSeed = !Number.isNaN(requestedSeed)
-// A new land for each game. The seed is all that is random: the same one gives the same raiders.
-let seed = fixedSeed ? requestedSeed : crypto.getRandomValues(new Uint32Array(1)).reduce((_, n) => n % 100_000, 0)
-let raid = newRaid()
-const picture = new Picture(canvas, raid)
-let tool: Kind = 'shed'
-let held: Piece | null = null
-let holding = 0
-/** What has been said once this game. */
-const told = new Set<string>()
-
-let belowPx = 150
-
-function newRaid(): Raid {
-    // The same field, turned to lie the way the screen does.
-    return innerWidth > innerHeight ? new Raid(seed, 520, 360) : new Raid(seed, 360, 520)
-}
-
-function fit(): void {
-    // By night the buttons are gone, but the field stays where it was.
-    if (raid.phase === 'day') {
-        belowPx = foot.getBoundingClientRect().height + 6
+    undo.length = 0
+    tool = 'gun'
+    elapsed = null
+    last = null
+    note = ''
+    paused = false
+    byId('map-name').textContent = state.map.name
+    targets.replaceChildren()
+    byId('rows').replaceChildren()
+    sites.length = rows.length = camps.length = labels.length = 0
+    const at = (spot: Spot, style: string, act: () => void) => {
+        const target = el('button', style)
+        target.style.left = spot.x + '%'
+        target.style.top = spot.y + '%'
+        target.addEventListener('click', act)
+        targets.append(target)
+        return target
     }
-    picture.fit(raid, innerWidth, innerHeight, top.getBoundingClientRect().height + 6, belowPx)
-}
-
-function restart(): void {
-    if (!fixedSeed) {
-        seed += 1
+    for (const [i, road] of state.map.roads.entries()) {
+        const bait = () => pickBait(i)
+        const start = road.path[0]!
+        const camp = at(start, 'camp', bait)
+        camps.push(camp)
+        const label = el('small', start.y > 60 ? 'tag below' : 'tag')
+        label.style.left = camp.style.left
+        label.style.top = camp.style.top
+        labels.push(label)
+        targets.append(label)
+        sites.push([0, 1].map((j) => at(road.path[2 + j]!, 'site', () => place(i, j))))
+        const row = el('button', 'row')
+        row.addEventListener('click', bait)
+        rows.push(row)
+        byId('rows').append(row)
     }
-    raid = newRaid()
-    tool = 'shed'
-    held = null
-    told.clear()
-    end.hidden = true
     refresh()
     fit()
 }
 
-function pick(kind: Kind): void {
+function change(next: Plan) {
+    undo.push(plan)
+    plan = next
+    sound.play('build')
+    refresh()
+}
+function pickBait(i: number) {
+    if (!day()) return
+    if (!preview.roads[i]!.band.threat) {
+        note = 'Everyone here already follows the old bait trail. Pick another road.'
+        refresh()
+        return
+    }
+    note = ''
+    change({ ...plan, bait: plan.bait === i ? null : i })
+}
+function place(i: number, j: number) {
+    if (!day()) return
+    const old = plan.posts[i]![j]
+    const next = build(plan, i, j, tool)
+    if (plan === next) {
+        note = 'All guns are out. Tap a gun to lift it, then tap a + to place it.'
+        refresh()
+        return
+    }
+    if (old) tool = old
+    else if (!stock(next, 'gun')) tool = 'wall'
+    note = old ? 'Tap a + to place the ' + old + '.' : ''
+    change(next)
+}
+function select(kind: Kind) {
+    if (!day()) return
     tool = kind
+    note =
+        kind === 'wall'
+            ? 'Tap a + to move the wall there. Slower raiders give guns more shots.'
+            : stock(plan, 'gun')
+              ? 'Tap a + to place a gun. It fires on that road in both directions.'
+              : 'Tap a gun to lift it, then a + to place it.'
     refresh()
 }
+function takeBack() {
+    if (!day()) return
+    const back = undo.pop()
+    if (back) {
+        plan = back
+        note = ''
+        tool = stock(plan, 'gun') ? 'gun' : 'wall'
+        refresh()
+    }
+}
 
-/** Distance from a spot to the nearest trail that is still worth something. */
-function trailNear(at: Spot): number {
-    let least = Infinity
-    for (const trail of raid.trails) {
-        for (const point of trail.points) {
-            least = Math.min(least, Math.hypot(point.x - at.x, point.y - at.y))
+function advice(unbaited: Night) {
+    if (note) return note
+    const scout = currentRoad()
+    const final = state.night === NIGHTS - 1
+    if (!scout && stock(plan, 'gun') > 0) {
+        if (state.night === 0 && undo.length === 0)
+            return (
+                'Place your last gun on a + along ' +
+                state.map.roads[1]!.name +
+                '. Let a scout escape to teach a false trail.'
+            )
+        return 'Tap a + to place a gun. Tap any defence to lift it.'
+    }
+    if (scout) {
+        const i = plan.bait!
+        const name = scout.band.road.name
+        if (final) return name + ' bait costs 1 crate. Only tonight’s losses matter now.'
+        const before = bands(unbaited.next)[i]!
+        const after = bands(preview.next)[i]!
+        const fewer = before.total - after.total
+        const diverted = after.away - before.away
+        const detail =
+            fewer > 0
+                ? '. The vault attracts ' + fewer + ' fewer.'
+                : state.night < NIGHTS - 2
+                  ? '. Up to ' + scout.memory.fading + ' follow a night later.'
+                  : '.'
+        return (
+            'Bait turns back ' +
+            Math.min(scout.band.threat, 1 + RULES.companions) +
+            ' now. Tomorrow ' +
+            diverted +
+            (before.away ? ' more' : '') +
+            (diverted === 1 ? ' follows the false trail' : ' follow the false trail') +
+            detail
+        )
+    }
+    if (final) return 'Last night. Bait turns up to three raiders away now, for 1 crate.'
+    if (state.night === 0)
+        return 'Tap one name to bait a scout for 1 crate. The arrow shows tomorrow’s attack without and with bait.'
+    const away = preview.roads.reduce((n, r) => n + r.band.away, 0)
+    if (!undo.length && last) {
+        const lost = last.roads.reduce((n, r) => n + r.lost, 0)
+        const extra = state.trails.reduce((n, r) => n + r.extra, 0)
+        return (
+            (lost ? lost + ' escaped from the vault, bringing ' + extra + ' more. ' : 'No thefts last night. ') +
+            (away ? away + ' follow old bait trails.' : 'Bait a scout to draw others away.')
+        )
+    }
+    return 'Bait a road for 1 crate or let none go. Each vault thief brings a raider tomorrow, up to 3 per road.'
+}
+
+function refresh() {
+    preview = forecast(state, plan)
+    const planning = day()
+    const playing = elapsed !== null
+    const final = state.night === NIGHTS - 1
+    byId('let-one-go').dataset['mode'] = planning ? 'day' : 'night'
+    byId('phase').textContent = playing ? (paused ? 'Paused' : 'Nightfall') : 'At dusk'
+    byId('night').innerHTML =
+        icon('moon') + '<span>Night <b>' + Math.min(NIGHTS, state.night + 1) + '</b> / ' + NIGHTS + '</span>'
+    byId('next-label').textContent = final ? 'Final night' : planning ? 'Next if baited' : 'Next night'
+    const unbaited = forecast(state, { ...plan, bait: null })
+    const before = final ? [] : bands(unbaited.next)
+    for (const [i, r] of preview.roads.entries()) {
+        const { road, threat, away } = r.band
+        const active = r.baitHome
+        const name = road.name
+        const attack = threat - (active ? Math.min(1 + RULES.companions, threat) : 0)
+        const camp = camps[i]!
+        camp.innerHTML = '<span>' + name + '</span><b>' + attack + '</b>'
+        const label = labels[i]!
+        label.hidden = !((active && !final) || away)
+        if (!label.hidden) {
+            const tag = active && !final ? bands(preview.next)[i]!.away + ' misled next' : away + ' misled'
+            label.textContent = tag
+        }
+        const row = rows[i]!
+        const projection = planning ? forecast(state, { ...plan, bait: i }) : preview
+        const after = final ? null : bands(projection.next)[i]!.threat
+        const delta = final ? '—' : planning && threat ? before[i]!.threat + ' → <b>' + after + '</b>' : String(after)
+        const stolen = preview.stolen[i]!
+        row.innerHTML =
+            '<span>' +
+            mark(i) +
+            name +
+            '</span><span>' +
+            attack +
+            '</span><span class="' +
+            (stolen ? 'loss' : '') +
+            '">' +
+            stolen +
+            '</span><span>' +
+            delta +
+            '</span>'
+        for (const target of [camp, row]) {
+            target.disabled = !planning
+            target.ariaPressed = String(active)
+            target.title = active ? 'Remove bait from ' + name : 'Bait ' + name + ' (1 crate)'
+            target.ariaLabel =
+                (active ? 'Remove bait from ' : 'Bait ') +
+                name +
+                ', ' +
+                attack +
+                ' attack, ' +
+                stolen +
+                ' stolen' +
+                (final ? '' : ', ' + after + ' attack next night if baited')
+            target.classList.toggle('memory', away > 0)
+        }
+        for (const [j, post] of sites[i]!.entries()) {
+            const kind = r.posts[j]
+            post.disabled = !planning
+            post.dataset['piece'] = kind ?? 'empty'
+            post.ariaLabel =
+                (kind ? 'Lift ' + kind : 'Place ' + tool) + ' on ' + name + (j ? ' inner' : ' outer') + ' post'
+            post.title = post.ariaLabel
+            post.innerHTML = kind ? icon(kind) : '<span>+</span>'
         }
     }
-    return least
+    for (const kind of ['gun', 'wall'] as const) {
+        const btn = button(kind)
+        btn.innerHTML =
+            icon(kind) + '<span>' + (kind === 'gun' ? 'Gun' : 'Wall') + '</span><b>' + stock(plan, kind) + '</b>'
+        btn.disabled = !planning
+        btn.ariaPressed = String(kind === tool)
+    }
+    button('undo').disabled = !planning || !undo.length
+    go.innerHTML =
+        icon(!playing || paused ? 'play' : 'pause') + (playing ? (paused ? 'Resume' : 'Pause') : 'Start night')
+    byId('paused').hidden = !paused
+    byId('bar').style.transform = 'scaleX(0)'
+    if (planning) {
+        const lost = preview.stolen.reduce((n, v) => n + v, 0)
+        const text = lost + ' stolen'
+        byId('outcome').textContent =
+            preview.next.crates === 0
+                ? 'Vault will empty · ' + crates(state.crates) + ' lost'
+                : 'Tonight · ' + text + (currentRoad() ? ' + 1 bait' : '') + ' · ' + preview.next.crates + ' left'
+        byId('outcome').classList.toggle('loss', lost > 0 || preview.next.crates === 0)
+        byId('hint').textContent = advice(unbaited)
+        showStock(state.crates)
+    } else if (playing) tick(0)
 }
 
-/** One line, about the next thing to do. By the third morning it only speaks when something is off. */
-function advice(): string {
-    const { shed, night } = raid
-    if (night === 0) {
-        return 'You have nothing to defend with tonight. Watch who gets home.'
-    }
-    if (!shed) {
-        return night === 1
-            ? 'Tonight they follow these trails. Put the bait on one of them.'
-            : 'The bait is not out. Nobody will go anywhere but the vault.'
-    }
-    const { vault } = raid
-    if (Math.hypot(shed.x - vault.x, shed.y - vault.y) < RULES.vaultSight) {
-        return 'The bait is so close that they will see the vault from it.'
-    }
-    if (trailNear(shed) > RULES.shedSight) {
-        return 'The bait is not on a trail, so few will pass it.'
-    }
-    if (raid.left('gun') > 0) {
-        return night === 1
-            ? 'Guns shoot everyone near them. If a bait thief gets home, more will follow.'
-            : 'A gun is still in the tray.'
-    }
-    const watcher = raid.pieces.some(
-        (piece) => piece.kind === 'gun' && Math.hypot(piece.x - shed.x, piece.y - shed.y) < RULES.gunRange,
-    )
-    if (watcher) {
-        return 'A gun reaches the bait. The thieves there will not get home.'
-    }
-    if (raid.left('wall') > 0 && night === 1) {
-        return 'They walk round walls or climb them slowly. Tap a wall to turn it.'
-    }
-    return night === 1 ? 'Drag to move, hold to remove. Ready? Press Night.' : ''
+function showStock(n: number) {
+    byId('stock').innerHTML = icon('crate') + '<span><b>' + Math.max(0, n) + '</b> crates</span>'
 }
 
-/** What last night did, said first thing in the morning. */
-function lesson(): string {
-    const last = raid.reports.at(-1)
-    if (!last) {
-        return ''
-    }
-    if (last.night === 0) {
-        return `${last.vaultHome} got home with a crate. Each left a trail.`
-    }
-    const lost = last.cratesLost === 0 ? 'No crate lost.' : `${last.cratesLost} lost.`
-    if (last.baitHome > 0) {
-        return last.night === 1
-            ? `${lost} ${last.baitHome} got home with bait, so more go there tonight.`
-            : `${lost} ${last.fooled} fell for the bait. ${last.wise} saw through it and went on to the vault.`
-    }
-    return raid.shed
-        ? `${lost} No bait thief got home, so nobody tells of the bait.`
-        : `${lost} ${last.shot} shot, and the dead tell nobody the way.`
-}
-
-function part(color: string, number: number, text: string): HTMLElement {
-    const box = el('span', color)
-    box.append(el('b', '', String(number)), ` ${text}`)
-    return box
-}
-
-/** How many will come along the red and the green trails, and how many know none. */
-function drawForecast(): void {
-    forecast.replaceChildren()
-    if (raid.phase === 'over') {
-        return
-    }
-    if (raid.phase === 'night') {
-        const tally = { shot: 0, vault: 0, shed: 0 }
-        for (const piece of raid.pieces) {
-            tally.shot += piece.kills
-        }
-        for (const trail of raid.fresh) {
-            tally[trail.goal] += 1
-        }
-        forecast.append(part('red', tally.vault, 'home from the vault'))
-        if (raid.night > 0) {
-            forecast.append(part('green', tally.shed, 'home with bait'), part('gold', tally.shot, 'shot'))
-        }
-        return
-    }
-    const all = RULES.raiders[raid.night] ?? 0
-    const follow = all * raid.following
-    const sum = raid.trails.reduce((total, trail) => total + trail.strength, 0) || 1
-    const green = raid.trails.reduce((total, trail) => total + (trail.goal === 'shed' ? trail.strength : 0), 0)
-    const toBait = Math.round((follow * green) / sum)
-    const toVault = Math.round(follow - (follow * green) / sum)
-    if (raid.night === 0) {
-        forecast.append(part('blue', all, 'raiders tonight. None knows the way.'))
-        return
-    }
-    forecast.append(part('red', toVault, 'to the vault'))
-    if (toBait > 0) {
-        forecast.append(part('green', toBait, 'to the bait'))
-    }
-    forecast.append(part('blue', all - toBait - toVault, 'with no trail'))
-}
-
-/** Bring everything around the canvas in step with the game. */
-function refresh(): void {
-    const { phase, night } = raid
-    app.dataset['phase'] = phase
-    app.toggleAttribute('data-first', night === 0)
-    count.replaceChildren(el('b', '', String(raid.crates)), ` of ${RULES.crates} crates`)
-    nightName.textContent = `Night ${Math.min(NIGHTS, night + 1)} of ${NIGHTS}`
-    for (const [kind, { box, left }] of tools) {
-        left.textContent = String(raid.left(kind))
-        box.ariaPressed = String(kind === tool)
-        box.toggleAttribute('data-none', raid.left(kind) === 0)
-    }
-    drawForecast()
-    if (phase === 'day') {
-        const tip = advice()
-        const fresh = told.has(`lesson ${night}`) ? '' : lesson()
-        hint.textContent = [fresh, tip].filter(Boolean).join(' ')
-    }
-}
-
-function startNight(): void {
-    if (raid.phase !== 'day') {
-        return
-    }
-    holding = 0
-    held = null
-    raid.startNight()
-    picture.nightfall()
-    hint.textContent = raid.night === 0 ? 'They do not know where the vault is. A few will find it.' : ''
-    refresh()
-}
-
-/** The first time something matters, words appear where it happens. */
-function tellOnce(key: string, at: Spot, text: string, color: string): void {
-    if (!told.has(key)) {
-        told.add(key)
-        picture.say(at, text, color)
-    }
-}
-
-function heard(list: readonly Happening[]): void {
-    for (const it of list) {
-        if (it.what === 'grab') {
-            tellOnce('grab', it, 'has a crate!', '#ffd678')
-        } else if (it.what === 'bait') {
-            tellOnce('bait', it, 'takes the bait', '#7df5cd')
-        } else if (it.what === 'empty') {
-            tellOnce('empty', it, 'finds it empty, goes home', '#b4c4f4')
-        } else if (it.what === 'home') {
-            const red = it.raider.loot === 'vault'
-            tellOnce(`home ${it.raider.loot}`, it, 'home: others will follow', red ? '#ff9d80' : '#7df5cd')
+function tick(dt: number) {
+    if (elapsed === null) return
+    const start = elapsed
+    elapsed = Math.min(preview.duration, elapsed + dt)
+    let shot = 0,
+        empty = 0,
+        stolen = 0,
+        paid = 0
+    let effect: 'shot' | 'bait' | 'vault' | null = null
+    for (const [i, road] of preview.roads.entries()) {
+        for (const t of road.trips) {
+            if (t.end > elapsed) continue
+            if (t.gun !== null) {
+                shot++
+                if (t.end > start) {
+                    const post = sites[i]![t.gun]!
+                    const to = point(road.band.road, position(road, t, t.end))
+                    const from = road.band.road.path[2 + t.gun]!
+                    const angle = Math.atan2(
+                        (to.y - from.y) * targets.clientHeight,
+                        (to.x - from.x) * targets.clientWidth,
+                    )
+                    post.querySelector('svg')!.style.transform = 'rotate(' + (angle + Math.PI / 4) + 'rad)'
+                }
+            }
+            if (t.fate === 'empty') empty++
+            if (t.fate === 'vault') stolen++
+            if (t.fate === 'bait') paid++
+            if (t.end > start && t.fate !== 'empty' && (!effect || effect === 'shot')) effect = t.fate
         }
     }
-    if (list.some((it) => it.what === 'home' || it.what === 'shot' || it.what === 'grab')) {
-        count.replaceChildren(el('b', '', String(raid.crates)), ` of ${RULES.crates} crates`)
-        drawForecast()
-    }
-}
-
-function sunrise(): void {
-    picture.morning()
-    if (raid.phase === 'over') {
-        finish()
-    } else if (raid.night > 1) {
-        tool = 'gun'
-    }
-    refresh()
-}
-
-function finish(): void {
-    const sum = (of: (report: (typeof raid.reports)[number]) => number): number =>
-        raid.reports.reduce((total, report) => total + of(report), 0)
-    const spared = sum((report) => report.baitHome)
-    const fooled = sum((report) => report.fooled)
-    const title = raid.crates > 0 ? `${raid.crates} crates left` : 'The vault is empty'
-    const why =
-        spared > 0
-            ? `You let ${spared} go with bait. ${fooled} raiders went home with nothing.`
-            : `You let nobody go with bait. So ${sum((r) => r.vaultHome)} took theirs from the vault.`
-    const once = button('go', 'Again', 'Play again')
-    once.addEventListener('click', restart)
-    const nights = el('p', 'nights')
-    for (const report of raid.reports) {
-        nights.append(el('span', report.cratesLost > 0 ? 'bad' : '', report.cratesLost ? `−${report.cratesLost}` : '0'))
-    }
-    end.replaceChildren(el('h1', '', title), nights, el('p', '', why), once)
-    end.hidden = false
-}
-
-// ---------------------------------------------------------------------------------------------- placing by hand
-
-function pieceAt(at: Spot, reach: number): Piece | null {
-    let best: Piece | null = null
-    let least = reach
-    for (const piece of raid.pieces) {
-        const far =
-            piece.kind === 'wall'
-                ? wallDistance(piece, at.x, at.y)
-                : Math.max(0, Math.hypot(piece.x - at.x, piece.y - at.y) - 8)
-        if (far < least) {
-            least = far
-            best = piece
-        }
-    }
-    return best
-}
-
-/** A new wall stands across the way to the vault. */
-const across = (at: Spot): number => Math.atan2(at.y - raid.vault.y, at.x - raid.vault.x) + Math.PI / 2
-
-function put(at: Spot): Piece | null {
-    const piece = raid.place(tool, at.x, at.y, across(at))
-    if (piece) {
-        // After the bait come the guns, and after the guns the walls.
-        const next = KINDS.find((kind) => raid.left(kind) > 0)
-        if (raid.left(tool) === 0 && next) {
-            tool = next
-        }
-        told.add(`lesson ${raid.night}`)
-    }
-    refresh()
-    if (!piece) {
-        hint.textContent = `Every ${NAMES[tool].toLowerCase()} is out. Drag one to move it, or hold it to take it back.`
-    }
-    return piece
-}
-
-interface Press {
-    readonly id: number
-    readonly startX: number
-    readonly startY: number
-    readonly startMs: number
-    readonly touch: boolean
-    /** From the finger to the middle of the piece, in field units. */
-    grip: Spot
-    piece: Piece | null
-    dragging: boolean
-}
-let press: Press | null = null
-
-canvas.addEventListener('pointerdown', (event) => {
-    if (raid.phase !== 'day' || raid.night === 0 || press) {
-        return
-    }
-    event.preventDefault()
-    const at = picture.toField(event.clientX, event.clientY)
-    const touch = event.pointerType !== 'mouse'
-    // With something left to place, only a press right on a piece takes hold of it.
-    const reach = touch ? (raid.left(tool) > 0 ? 8 : 22) : 4
-    const piece = pieceAt(at, reach / picture.scale)
-    if (event.button === 2) {
-        if (piece) {
-            raid.remove(piece)
-            refresh()
-        }
-        return
-    }
-    canvas.setPointerCapture(event.pointerId)
-    held = piece
-    press = {
-        id: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        startMs: event.timeStamp,
-        touch,
-        grip: piece ? { x: piece.x - at.x, y: piece.y - at.y } : { x: 0, y: 0 },
-        piece,
-        dragging: false,
-    }
-})
-
-canvas.addEventListener('pointermove', (event) => {
-    if (press?.id !== event.pointerId) {
-        return
-    }
-    const at = picture.toField(event.clientX, event.clientY)
-    if (!press.dragging) {
-        if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) < SLIP_PX) {
-            return
-        }
-        press.dragging = true
-        holding = 0
-        press.piece ??= put(at)
-        held = press.piece
-    }
-    if (press.piece) {
-        const lift = press.touch ? LIFT_PX / picture.scale : 0
-        raid.move(press.piece, at.x + press.grip.x, at.y + press.grip.y - lift)
-    }
-})
-
-function letGo(event: PointerEvent): void {
-    if (press?.id !== event.pointerId) {
-        return
-    }
-    const { piece, dragging } = press
-    press = null
-    held = null
-    holding = 0
-    if (event.type === 'pointerup' && !dragging) {
-        if (!piece) {
-            put(picture.toField(event.clientX, event.clientY))
-        } else if (piece.kind === 'wall') {
-            piece.angle += Math.PI / 4
-        }
-    }
-    refresh()
-}
-canvas.addEventListener('pointerup', letGo)
-canvas.addEventListener('pointercancel', letGo)
-canvas.addEventListener('contextmenu', (event) => {
-    event.preventDefault()
-})
-
-/** A finger that stays on a piece takes it away. */
-function hold(nowMs: number): void {
-    if (press?.piece && !press.dragging) {
-        const share = (nowMs - press.startMs) / HOLD_MS
-        holding = Math.max(0, Math.min(1, (share - 0.3) / 0.7))
-        if (share >= 1) {
-            raid.remove(press.piece)
-            press = null
-            held = null
-            holding = 0
-            refresh()
-        }
-    }
-}
-
-go.addEventListener('click', () => {
-    startNight()
-    // So that the space bar does not press it a second time.
-    go.blur()
-})
-again.addEventListener('click', () => {
-    restart()
-    again.blur()
-})
-addEventListener('keydown', (event) => {
-    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
-        return
-    }
-    const kind = KINDS[Number(event.key) - 1]
-    if (kind) {
-        pick(kind)
-    } else if (event.key === ' ') {
-        event.preventDefault()
-        if (raid.phase === 'over') {
-            restart()
+    if (effect) sound.play(effect)
+    if (dt === 0 || effect) showStock(state.crates - stolen - paid)
+    byId('bar').style.transform = 'scaleX(' + Math.min(1, elapsed / preview.duration) + ')'
+    const display = shot + ' shot · ' + empty + ' fooled · ' + stolen + ' stolen'
+    const outcome = byId('outcome')
+    outcome.classList.toggle('loss', stolen > 0)
+    if (outcome.textContent !== display) outcome.textContent = display
+    const scout = currentRoad()
+    const hint = byId('hint')
+    const message =
+        paid && scout
+            ? scout.band.road.name +
+              ' scout escaped with 1 bait crate.' +
+              (state.night < NIGHTS - 1 ? ' Others will follow the green trail.' : '')
+            : 'Only raiders who make it home with a crate teach a trail. Guns can catch thieves on the way back.'
+    if (hint.textContent !== message) hint.textContent = message
+    if (elapsed >= preview.duration) {
+        last = preview
+        state = preview.next
+        sound.play('dawn')
+        elapsed = null
+        if (over(state)) {
+            finish(stolen, paid)
         } else {
-            startNight()
+            plan = { ...plan, bait: null }
+            undo.length = 0
+            note = ''
+            tool = stock(plan, 'gun') ? 'gun' : 'wall'
+            refresh()
         }
-    } else if (event.key.toLowerCase() === 'r') {
-        restart()
+    }
+}
+
+function toggleNight() {
+    if (dialog.open || over(state)) return
+    if (day()) {
+        elapsed = 0
+        sound.play('night')
+    } else paused = !paused
+    previous = performance.now()
+    refresh()
+}
+
+function fit() {
+    picture.fit(state.map, state.seed)
+    picture.draw(preview, clock, elapsed)
+}
+
+const modal = byId('dialog-body')
+function panel(title: string, close = true) {
+    const heading = el('h2', '', title)
+    heading.id = 'title'
+    modal.replaceChildren(heading)
+    if (close) {
+        const x = el('button', 'close', '×')
+        x.ariaLabel = 'Close'
+        x.onclick = () => dialog.close()
+        modal.append(x)
+    }
+    if (!dialog.open) dialog.showModal()
+}
+function help() {
+    panel('Keep the vault lit')
+    const tips = [
+        'Keep one crate through 14 nights. Select Gun or Wall, then a +. Defences stay until you tap to lift them.',
+        'Guns fire both ways. A wall slows raiders on that road. Attack counts raiders heading for the vault. Stolen counts those who escape with a crate.',
+        'Bait one camp per night for 1 crate. Its scout and up to two others turn back. Tap the camp again to cancel.',
+        'The arrow compares tomorrow’s attack without and with bait. Half the trail lasts another night. Each vault thief brings one more attacker, up to three per road.',
+    ]
+    for (const tip of tips) modal.append(el('p', '', tip))
+    modal.append(
+        el(
+            'p',
+            'keys',
+            '1 Gun · 2 Wall · Arrows move · Enter places · Z Undo · Space Start / pause · F Speed · M Sound · Esc Close',
+        ),
+    )
+}
+function record(index: number, score = 0) {
+    const key = 'let-one-go:' + MAPS[index]!.terrain
+    try {
+        const best = Math.max(score, Number(localStorage.getItem(key)) || 0)
+        if (score) localStorage.setItem(key, String(best))
+        return best
+    } catch {
+        return score
+    }
+}
+function maps() {
+    panel('Choose a map', !over(state))
+    const list = el('div', 'choices')
+    for (const [i, map] of MAPS.entries()) {
+        const item = el('button', map.terrain)
+        const best = record(i)
+        const label = el('strong', '', map.name)
+        label.append(el('small', '', i === mapIndex ? 'Restart' : best ? 'Best ' + best : 'Play'))
+        item.append(label, el('span', '', map.note))
+        item.onclick = () => newGame(i)
+        list.append(item)
+    }
+    modal.append(list)
+}
+function finish(lost: number, paid: number) {
+    const best = record(mapIndex, state.crates)
+    const clear = won()
+    panel(clear ? 'The vault holds' : 'The vault fell', false)
+    modal.prepend(el('div', 'eyebrow', state.map.name + ' · Night ' + state.night))
+    modal.append(el('p', 'score', crates(state.crates) + ' saved' + (best ? ' · Best ' + best : '')))
+    const scout = last?.roads.find((r) => r.baitHome)
+    modal.append(
+        el(
+            'p',
+            '',
+            'Last night, thieves took ' +
+                crates(lost) +
+                '. ' +
+                (scout && paid ? 'One scout took bait on ' + scout.band.road.name + '.' : 'No one escaped with bait.'),
+        ),
+    )
+    const actions = el('div', 'end-actions')
+    const add = (name: string, fn: () => void) => {
+        const b = el('button', '', name)
+        b.onclick = fn
+        actions.append(b)
+    }
+    add('Maps', maps)
+    add('Retry', () => newGame(mapIndex))
+    if (clear && mapIndex + 1 < MAPS.length) add('Next map', () => newGame(mapIndex + 1))
+    modal.append(actions)
+}
+
+function cycle() {
+    speed = speed === 1 ? 2 : speed === 2 ? 4 : 1
+    timeControl()
+}
+function volume() {
+    sound.toggle()
+    button('sound').ariaPressed = String(sound.on)
+    button('sound').innerHTML = icon(sound.on ? 'sound' : 'mute')
+}
+button('help').onclick = help
+button('maps').onclick = maps
+button('gun').onclick = () => select('gun')
+button('wall').onclick = () => select('wall')
+button('undo').innerHTML = icon('undo')
+button('undo').onclick = takeBack
+button('speed').onclick = cycle
+button('sound').onclick = volume
+button('sound').innerHTML = icon('mute')
+button('sound').ariaPressed = 'false'
+// Releasing a finger that went down on Pause at dawn must not launch a new night.
+let pressedOnNight = 0
+go.onpointerdown = () => {
+    pressedOnNight = state.night
+}
+go.onclick = (event) => {
+    if (event.detail === 0 || pressedOnNight === state.night) toggleNight()
+}
+
+dialog.addEventListener('cancel', (event) => {
+    if (over(state)) event.preventDefault()
+})
+dialog.addEventListener('close', () => {
+    previous = performance.now()
+})
+
+function moveFocus(key: string) {
+    const buttons = [...targets.querySelectorAll('button')]
+    const from = buttons.find((b) => b === document.activeElement)
+    if (!from) {
+        sites[0]![0]!.focus()
+        return
+    }
+    const rect = from.getBoundingClientRect()
+    let closest = Infinity
+    let best = from
+    const horizontal = key === 'ArrowRight' || key === 'ArrowLeft'
+    for (const b of buttons) {
+        const at = b.getBoundingClientRect()
+        const dx = at.x + at.width / 2 - rect.x - rect.width / 2
+        const dy = at.y + at.height / 2 - rect.y - rect.height / 2
+        const advance = (horizontal ? dx : dy) * (key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1)
+        const cost = advance + Math.abs(horizontal ? dy : dx) * 2
+        if (advance > 1 && cost < closest) {
+            best = b
+            closest = cost
+        }
+    }
+    best.focus()
+}
+addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || dialog.open || event.repeat) return
+    const key = event.key.toLowerCase()
+    if (key === ' ') {
+        event.preventDefault()
+        toggleNight()
+    } else if (key === '1' || key === '2') select(key === '1' ? 'gun' : 'wall')
+    else if (key === 'z') takeBack()
+    else if (key === 'f') cycle()
+    else if (key === 'm') volume()
+    else if (key === '?') help()
+    else if (day() && event.key.startsWith('Arrow')) {
+        event.preventDefault()
+        moveFocus(event.key)
     }
 })
-addEventListener('resize', fit)
-
-const atNight = (): boolean => raid.phase === 'night'
-
-let beforeMs = 0
-let owedS = 0
-function frame(nowMs: number): void {
-    const dtS = Math.min(0.1, Math.max(0, (nowMs - beforeMs) / 1000))
-    beforeMs = nowMs
-    hold(nowMs)
-    if (atNight()) {
-        owedS += dtS
-        while (owedS >= STEP_S && atNight()) {
-            owedS -= STEP_S
-            raid.step()
-            picture.happened(raid.happenings)
-            heard(raid.happenings)
-        }
-        sun.style.transform = `scaleX(${raid.timeS / 30})`
-        if (!atNight()) {
-            sunrise()
-        }
-    } else {
-        owedS = 0
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && elapsed !== null && !paused) {
+        paused = true
+        refresh()
     }
-    picture.draw(dtS, owedS, { held, holding, tool })
+    previous = performance.now()
+})
+function frame(now: number) {
+    const dt = Math.max(0, Math.min(0.25, (now - previous) / 1000))
+    previous = now
+    if (!dialog.open && !paused && !document.hidden) {
+        clock += dt
+        if (elapsed !== null) tick(dt * speed)
+        picture.draw(preview, clock, elapsed)
+    }
     requestAnimationFrame(frame)
 }
 
-refresh()
-fit()
+timeControl()
+const index = Number(query.get('map')) - 1
+newGame(MAPS[index] ? index : 0)
+new ResizeObserver(fit).observe(byId('field'))
 requestAnimationFrame(frame)

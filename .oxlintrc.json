@@ -21,7 +21,7 @@
   },
   "overrides": [
     {
-      "files": ["src/{hash,heap,land,noise,raid,rng}.ts"],
+      "files": ["src/{atlas,hash,heap,land,noise,raid,rng,trails}.ts"],
       "rules": {
         "no-restricted-globals": ["error", "document", "window", "navigator", "location", "crypto"],
         "no-restricted-imports": ["error", { "patterns": ["**/dom.ts", "**/main.ts", "**/picture.ts", "**/*.css"] }]

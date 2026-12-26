@@ -58,18 +58,11 @@ export function choose(state: State, policy: Policy): Plan {
     const choices = options(state)
     if (policy === 'none') return choices[0]!.plan
     if (policy === 'first') return (choices[1] ?? choices[0]!).plan
-    if (policy === 'random')
-        return (
-            choices[
-                1 +
-                    Math.floor(
-                        createRng(state.seed)
-                            .fork('bait ' + state.night)
-                            .next() *
-                            (choices.length - 1),
-                    )
-            ] ?? choices[0]!
-        ).plan
+    if (policy === 'random') {
+        const rng = createRng(state.seed).fork('bait ' + state.night)
+        const pick = 1 + Math.floor(rng.next() * (choices.length - 1))
+        return (choices[pick] ?? choices[0]!).plan
+    }
     let best = choices[0]!
     let least = Infinity
     for (const choice of choices) {
@@ -99,6 +92,9 @@ export function play(state: State, policy: Policy) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const games = Number(process.argv[2] ?? 30)
+    if (!Number.isSafeInteger(games) || games < 1) throw new Error('Expected a positive number of seeds')
+    console.log('Wins, mean crates left, mean time in raids at 1×, then seed 1 by night.')
+    console.log('A/B/C = roads in forecast order. A dash saves the bait.')
     for (const map of MAPS) {
         console.log(map.name)
         for (const policy of POLICIES) {

@@ -227,10 +227,10 @@ main {
 .camp.memory:after {
     content: '';
     position: absolute;
-    bottom: -5px;
-    left: calc(50% - 5px);
-    width: 10px;
-    height: 10px;
+    bottom: 3px;
+    left: calc(50% - 3px);
+    width: 6px;
+    height: 6px;
     background: var(--mint);
     transform: rotate(45deg);
 }
@@ -264,7 +264,7 @@ main {
 }
 [data-mode='night'] .site:not([data-piece='empty']) {
     box-shadow: 0 0 0 1px #051319;
-    opacity: 0.76;
+    opacity: 0.9;
 }
 #paused {
     position: absolute;
@@ -328,7 +328,7 @@ h2 {
 }
 .columns {
     font-size: 11px;
-    letter-spacing: 0.055em;
+    letter-spacing: 0.025em;
     white-space: nowrap;
     color: #b1c5c6;
     margin-bottom: 8px;

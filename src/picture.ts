@@ -2,7 +2,7 @@ import { circle, engrave, line, path, shape } from './engraving.ts'
 import type { Pen } from './engraving.ts'
 import { point } from './land.ts'
 import type { Country, Road, Spot } from './land.ts'
-import { carrying, position } from './raid.ts'
+import { carrying, position, RULES } from './raid.ts'
 import type { Night, Result } from './raid.ts'
 
 const mint = '#68ffcb'
@@ -137,7 +137,9 @@ function travelers(p: Pen, r: Result, w: number, h: number, s: number, time: num
         if (age > 0) {
             if (t.gun !== null && age < 0.19) {
                 const from = at(0.5 + t.gun * 0.25)
-                line(p, '#ffeb9b', s * 2, from.x, from.y, x, y)
+                glow(p, from.x, from.y, 18 * s, gold)
+                line(p, '#ff9b4899', s * 4, from.x, from.y, x, y)
+                line(p, '#fffab6', s * 1.6, from.x, from.y, x, y)
             }
             p.globalAlpha = Math.max(0, 1 - age / 0.75)
             circle(p, x, y, (4 + age * 20) * s)
@@ -153,6 +155,7 @@ function travelers(p: Pen, r: Result, w: number, h: number, s: number, time: num
         p.rotate(Math.atan2(y - tail.y, x - tail.x))
         p.scale(s, s)
         p.translate(0, Math.sin(i * 2.35) * 4)
+        if (t.fate === 'bait') p.scale(1.36, 1.36)
         line(p, color + '69', 4, 0, 0, -Math.min(17, Math.hypot(x - tail.x, y - tail.y) / s), 0)
         glow(p, 0, 0, 13, color)
         shape(p, dark, -6, -3, 3, -3, 6, 0, 3, 3, -6, 3, -4, 0)
@@ -210,7 +213,26 @@ export class Picture {
         }
         for (const row of night.roads) {
             const { road, away, threat } = row.band
-            if (threat) route(p, road, w, h, s, 1, coral, t, threat)
+            const raiding = threat - (row.baitHome ? 1 + RULES.companions : 0)
+            if (raiding > 0) route(p, road, w, h, s, 1, coral, t, raiding)
+            // As a carrier makes it home, light the length of the road it just taught.
+            if (now !== null) {
+                for (const trip of row.trips) {
+                    const age = now - trip.end
+                    if (age < 0 || age > 1.6 || (trip.fate !== 'bait' && trip.fate !== 'vault')) continue
+                    const distance = (trip.fate === 'bait' ? 0.25 : 1) * Math.min(1, age)
+                    const head = point(road, distance)
+                    const light = trip.fate === 'bait' ? mint : coral
+                    p.save()
+                    p.globalCompositeOperation = 'lighter'
+                    p.globalAlpha = 0.8 * (1 - age / 1.6)
+                    p.strokeStyle = light
+                    p.lineWidth = 5 * s
+                    p.stroke(path(road, w, h, 0, distance))
+                    glow(p, (head.x * w) / 100, (head.y * h) / 100, 30 * s, light)
+                    p.restore()
+                }
+            }
             if (away || row.baitHome) {
                 route(p, road, w, h, s, 0.25, mint, t, away + road.following)
                 const turn = road.path[1]!

@@ -1,9 +1,9 @@
 import { el } from './dom.ts'
 import { icon, mark } from './icons.ts'
-import { MAPS } from './land.ts'
+import { MAPS, point } from './land.ts'
 import type { Spot } from './land.ts'
 import { Picture } from './picture.ts'
-import { begin, bands, build, forecast, NIGHTS, over, RULES, stock } from './raid.ts'
+import { begin, bands, build, forecast, NIGHTS, over, RULES, stock, position } from './raid.ts'
 import type { Kind, Night, Plan, State } from './raid.ts'
 import { Sound } from './sound.ts'
 
@@ -162,7 +162,6 @@ function advice(unbaited: Night) {
     }
     if (scout) {
         const i = plan.bait!
-
         const name = scout.band.road.name
         if (final) return name + ' bait costs 1 crate. Only tonight’s losses matter now.'
         const before = bands(unbaited.next)[i]!
@@ -171,7 +170,7 @@ function advice(unbaited: Night) {
         const diverted = after.away - before.away
         const detail =
             fewer > 0
-                ? ' and ' + fewer + ' fewer join the raid.'
+                ? '. The vault attracts ' + fewer + ' fewer.'
                 : state.night < NIGHTS - 2
                   ? '. Up to ' + scout.memory.fading + ' follow a night later.'
                   : '.'
@@ -181,7 +180,7 @@ function advice(unbaited: Night) {
             ' now. Tomorrow ' +
             diverted +
             (before.away ? ' more' : '') +
-            ' follow the false trail' +
+            (diverted === 1 ? ' follows the false trail' : ' follow the false trail') +
             detail
         )
     }
@@ -306,10 +305,22 @@ function tick(dt: number) {
         stolen = 0,
         paid = 0
     let effect: 'shot' | 'bait' | 'vault' | null = null
-    for (const road of preview.roads) {
+    for (const [i, road] of preview.roads.entries()) {
         for (const t of road.trips) {
             if (t.end > elapsed) continue
-            if (t.fate === 'shot') shot++
+            if (t.gun !== null) {
+                shot++
+                if (t.end > start) {
+                    const post = sites[i]![t.gun]!
+                    const to = point(road.band.road, position(road, t, t.end))
+                    const from = road.band.road.path[2 + t.gun]!
+                    const angle = Math.atan2(
+                        (to.y - from.y) * targets.clientHeight,
+                        (to.x - from.x) * targets.clientWidth,
+                    )
+                    post.querySelector('svg')!.style.transform = 'rotate(' + (angle + Math.PI / 4) + 'rad)'
+                }
+            }
             if (t.fate === 'empty') empty++
             if (t.fate === 'vault') stolen++
             if (t.fate === 'bait') paid++

@@ -1,5 +1,6 @@
 /** The land the raiders cross: which ground is slow, and the cheapest way over it to a place. */
-import { MinHeap, fractalNoise2 } from '@cutaway/core'
+import { MinHeap } from './heap.ts'
+import { fractalNoise2 } from './noise.ts'
 
 /** The side of one square of the grid, in world units. The whole field is about 360 by 520 of them. */
 const CELL = 8

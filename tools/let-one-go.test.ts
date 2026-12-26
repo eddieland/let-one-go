@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { NIGHTS, RULES, Raid } from '../../../apps/lab/src/let-one-go/raid.ts'
+import { NIGHTS, RULES, Raid } from '../src/raid.ts'
 import { PLANS, play } from './bot.ts'
 
 const plan = (name: string) => {

@@ -1,13 +1,12 @@
-/** Plays Let One Go without a picture, to tune it. Run: node tools/let-one-go/src/bot.ts [games] */
+/** Plays Let One Go without a picture, to tune it. Run with npm run bot -- [games] */
 import { pathToFileURL } from 'node:url'
 
-import { createRng } from '@cutaway/core'
-
-import { NIGHTS, RULES, Raid } from '../../../apps/lab/src/let-one-go/raid.ts'
-import type { Kind, Trail } from '../../../apps/lab/src/let-one-go/raid.ts'
+import { NIGHTS, RULES, Raid } from '../src/raid.ts'
+import type { Kind, Trail } from '../src/raid.ts'
+import { createRng } from '../src/rng.ts'
 
 /** What a player does in the morning, before each night but the first. */
-export type Plan = (raid: Raid) => void
+type Plan = (raid: Raid) => void
 
 interface Bundle {
     x: number

@@ -1,5 +1,5 @@
 # EditorConfig: https://editorconfig.org
-# Line length is 120 for every file type. See "Formatting" in AGENTS.md.
+# Keep the line length and indentation in step with oxfmt.
 root = true
 
 [*]

@@ -4,8 +4,6 @@ export interface Rng {
     next: () => number
     /** Uniform in [min, max). */
     range: (min: number, max: number) => number
-    /** Uniform integer in [0, n). */
-    int: (n: number) => number
     /** True with probability p. */
     chance: (p: number) => boolean
     /** A new independent generator, derived from this one's seed and a label. */
@@ -13,10 +11,9 @@ export interface Rng {
 }
 
 /** FNV-1a. Turns a label into a 32-bit number for seeding. */
-export function hashString(text: string): number {
+function hashString(text: string): number {
     let h = 0x811c9dc5
     for (let i = 0; i < text.length; i++) {
-        // oxlint-disable-next-line unicorn/prefer-code-point -- hashes UTF-16 units; code points would change seeds
         h ^= text.charCodeAt(i)
         h = Math.imul(h, 0x01000193)
     }
@@ -37,7 +34,6 @@ export function createRng(seed: number): Rng {
     return {
         next,
         range: (min, max) => min + (max - min) * next(),
-        int: (n) => Math.floor(next() * n),
         chance: (p) => next() < p,
         fork: (label) => createRng(Math.imul(seed32 ^ hashString(label), 0x9e3779b1) >>> 0),
     }

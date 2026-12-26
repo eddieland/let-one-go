@@ -1,0 +1,28 @@
+{
+  "name": "let-one-go",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "lint": "oxlint --type-aware --type-check src tools",
+    "test": "node --test tools/*.test.ts",
+    "bot": "node tools/bot.ts",
+    "verify": "npm run fmt:check && npm run lint && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}

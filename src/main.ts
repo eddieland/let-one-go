@@ -4,8 +4,7 @@
  *
  * `?seed=7` plays a given land.
  */
-import { el } from '@cutaway/shell'
-
+import { el } from './dom.ts'
 import { wallDistance } from './land.ts'
 import type { Spot } from './land.ts'
 import { Picture, drawPiece } from './picture.ts'

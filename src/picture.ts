@@ -1,10 +1,10 @@
 /** Everything on the canvas, seen from above. The river of raiders and the trails are what the light is for. */
-import { createRng } from '@cutaway/core'
 
 import { WALL_LENGTH, woods } from './land.ts'
 import type { Spot } from './land.ts'
 import { NIGHT_S, RULES } from './raid.ts'
 import type { Goal, Happening, Kind, Piece, Raid, Raider, Trail } from './raid.ts'
+import { createRng } from './rng.ts'
 
 type Pen = CanvasRenderingContext2D
 
@@ -112,7 +112,7 @@ interface Flash extends Spot {
     ageS: number
 }
 
-export interface Look {
+interface Look {
     /** The piece under a finger, drawn with its ring. */
     readonly held: Piece | null
     /** 0 to 1 while a finger holds still on a piece: at 1 it is taken away. */

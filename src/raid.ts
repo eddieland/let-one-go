@@ -1,15 +1,15 @@
 /**
- * The rules of the game, without a picture. The bot in tools/let-one-go plays the same file.
+ * The rules of the game, without a picture. The bots in tools/bot.ts play the same rules.
  *
  * A raider who gets home with a crate leaves the way they walked behind as a trail. The next night most raiders pick
  * a trail and follow it. The rest have no way to follow: some find the vault from any side, the others lose their way.
  * Trails halve each night. The dead leave nothing.
  */
-import { createRng } from '@cutaway/core'
-import type { Rng } from '@cutaway/core'
 
 import { EDGE, Land, wallDistance } from './land.ts'
 import type { Spot, Wall, Way } from './land.ts'
+import { createRng } from './rng.ts'
+import type { Rng } from './rng.ts'
 
 export const STEP_S = 1 / 30
 export const NIGHT_S = 30
@@ -66,7 +66,7 @@ export interface Trail {
 }
 
 /** What a raider is doing. `lost` wanders, `back` goes home with nothing, `carry` goes home with a crate. */
-export type Doing = 'vault' | 'shed' | 'look' | 'lost' | 'back' | 'carry' | 'dead' | 'gone'
+type Doing = 'vault' | 'shed' | 'look' | 'lost' | 'back' | 'carry' | 'dead' | 'gone'
 
 export interface Raider extends Spot {
     doing: Doing
@@ -93,7 +93,7 @@ export interface Happening extends Spot {
     readonly raider: Raider
 }
 
-export interface Report {
+interface Report {
     readonly night: number
     readonly raiders: number
     readonly shot: number
@@ -126,7 +126,6 @@ export class Raid {
     phase: 'day' | 'night' | 'over' = 'day'
     readonly #rng: Rng
     readonly #out: Spot = { x: 0, y: 0 }
-    #reached = 0
     #fooled = 0
     #wise = 0
     #before: number = RULES.crates
@@ -144,11 +143,6 @@ export class Raid {
 
     get shed(): Piece | undefined {
         return this.pieces.find((piece) => piece.kind === 'shed')
-    }
-
-    /** Raiders that got as far as the vault tonight. */
-    get reached(): number {
-        return this.#reached
     }
 
     /** Of tonight's raiders, the share that will follow a trail. */
@@ -200,7 +194,6 @@ export class Raid {
         this.phase = 'night'
         this.timeS = 0
         this.bait = this.shed ? RULES.baitCrates : 0
-        this.#reached = 0
         this.#fooled = 0
         this.#wise = 0
         this.#before = this.crates
@@ -467,7 +460,6 @@ export class Raid {
     }
 
     #openVault(raider: Raider): void {
-        this.#reached += 1
         if (this.crates > 0) {
             this.crates -= 1
             raider.turns.length = 0

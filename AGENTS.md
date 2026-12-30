@@ -1,7 +1,7 @@
 # Working on Let One Go
 
-Use Node 24 and npm. Run `npm ci` to install, `npm run dev` to play, and `npm run verify` before pushing. Use
-`npm run fmt` to format, `npm test` to run the rules tests, and `npm run bot -- 10` to play seeds 1–10 with every bot.
+Use Node 24 and pnpm. Run `pnpm install` to install, `pnpm dev` to play, and `pnpm verify` before pushing. Use
+`pnpm fmt` to format, `pnpm test` to run the rules tests, and `pnpm bot 10` to play seeds 1–10 with every bot.
 
 - Keep the rules independent of the page. `raid.ts` and `land.ts` run in Node. The browser renders the simulation and
   sends it player actions, and the bots send it their own actions.
